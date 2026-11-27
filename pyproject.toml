@@ -1,0 +1,12 @@
+[project]
+name = "mcp-mathtype"
+version = "0.1.0"
+description = "Standalone Codex MCP server for MathType probing and DOCX object inspection."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+mcp-mathtype = "mcp_mathtype.server:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
