@@ -1,0 +1,4 @@
+interface:
+  display_name: "DOCX 写作与按需插入 MathType 公式"
+  short_description: "自主撰写 DOCX，仅在需要可编辑公式时调用 MathType 并核验"
+  default_prompt: "使用 $wps-mathtype-workflow 撰写 DOCX 文稿，按需插入可编辑的 MathType 公式并验证。"
