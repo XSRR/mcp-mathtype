@@ -12,10 +12,10 @@ from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from mcp_mathtype.server import TOOLS, _handle, _tool_result
+    from mcp_mathtype.server import TOOLS, _handle, _tool_result, marker_insert
     from mcp_mathtype.ui_paste import ui_paste_latex_to_docx
 else:
-    from .server import TOOLS, _handle, _tool_result
+    from .server import TOOLS, _handle, _tool_result, marker_insert
     from .ui_paste import ui_paste_latex_to_docx
 
 
@@ -173,6 +173,22 @@ def _process_line(line: str) -> dict[str, Any] | None:
     if not isinstance(message, dict):
         return _error_response(-32600, "Invalid Request")
 
+    params = message.get("params")
+    if message.get("method") == "tools/call" and isinstance(params, dict) and params.get("name") in (
+        "mathtype_ui_paste_latex_to_docx", "mathtype_batch_replace_placeholders_in_docx",
+        "mathtype_create_ole_test", marker_insert.TOOL["name"],
+    ):
+        try:
+            with marker_insert.clipboard_lock():
+                return _dispatch(message)
+        except (OSError, RuntimeError) as exc:
+            result = _tool_result({"success": False, "failed_stage": "clipboard_lock",
+                                   "error": str(exc)}, is_error=True)
+            return {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
+    return _dispatch(message)
+
+
+def _dispatch(message: dict[str, Any]) -> dict[str, Any] | None:
     try:
         # Keep stdout protocol-clean even if a reused business function prints.
         with contextlib.redirect_stdout(sys.stderr):

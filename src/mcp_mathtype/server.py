@@ -21,10 +21,16 @@ else:
     from .ui_paste import UI_PASTE_OUTPUT, ui_paste_latex_to_docx
 
 
-SERVER_INFO = {"name": "mcp-mathtype", "version": "0.1.0"}
+if __package__ in (None, ""):
+    from mcp_mathtype import __version__, marker_insert
+else:
+    from . import __version__, marker_insert
+
+SERVER_INFO = {"name": "mcp-mathtype", "version": __version__}
 
 
 TOOLS = [
+    marker_insert.TOOL,
     {
         "name": "mathtype_probe",
         "description": "Read-only probe for MathType, Design Science, WIRIS, OLE, COM, DLL, and plugin traces.",
@@ -96,6 +102,15 @@ def _tool_result(payload: Any, is_error: bool = False) -> dict[str, Any]:
 
 def _handle_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
     args = arguments or {}
+    if name == marker_insert.TOOL['name']:
+        try:
+            with marker_insert.clipboard_lock():
+                payload = marker_insert.insert(**args)
+        except (RuntimeError, OSError) as exc:
+            return _tool_result({'success':False,'failed_stage':'clipboard_lock','error':str(exc)},is_error=True)
+        except TypeError as exc:
+            return _tool_result({'success':False,'failed_stage':'validate','error':str(exc)},is_error=True)
+        return _tool_result(payload, is_error=not payload['success'])
     if name == "mathtype_probe":
         return _tool_result(probe_mathtype())
     if name == "mathtype_latex_to_docx_test":

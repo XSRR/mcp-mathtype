@@ -1,93 +1,47 @@
-from __future__ import annotations
-
+"""Check the real JSONL entry point without starting Word or MathType."""
 import json
+from pathlib import Path
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
 
 
-PYTHON = Path(r"D:\ProgramData\Miniconda3\python.exe")
-SERVER = Path(r"C:\Users\HP\Documents\Codex\mcp-mathtype\src\mcp_mathtype\server.py")
-GLOBAL_TEST_DOCX = Path(r"D:\Users\桌面\电子系统集成\mathtype_global_mcp_test.docx")
+SERVER = Path(__file__).resolve().parents[1] / "src" / "mcp_mathtype" / "server_jsonl.py"
 
 
-def send(proc: subprocess.Popen[bytes], payload: dict) -> dict:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    proc.stdin.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n" + body)
-    proc.stdin.flush()
-
-    header = proc.stdout.readline()
-    if not header.startswith(b"Content-Length:"):
-        raise RuntimeError(f"bad header: {header!r}")
-    length = int(header.split(b":", 1)[1].strip())
-    blank = proc.stdout.readline()
-    if blank not in (b"\r\n", b"\n"):
-        raise RuntimeError(f"bad separator: {blank!r}")
-    response = proc.stdout.read(length)
-    return json.loads(response.decode("utf-8"))
+def request(index, method, **params):
+    return dict(jsonrpc="2.0", id=index, method=method, params=params)
 
 
-def main() -> None:
-    proc = subprocess.Popen(
-        [str(PYTHON), str(SERVER)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    assert proc.stdout is not None
-
-    try:
-        init = send(
-            proc,
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}},
-            },
+def main():
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / "must-not-exist.docx"
+        messages = [
+            request(1, "initialize", protocolVersion="2024-11-05", capabilities={},
+                    clientInfo={"name": "smoke", "version": "1"}),
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            request(2, "tools/list"),
+            request(3, "tools/call", name="mathtype_probe", arguments={}),
+            request(4, "tools/call", name="mathtype_insert_at_marker", arguments={
+                "input_docx": str(output), "output_docx": str(output),
+                "marker": "[[EQ_001]]", "latex": "x^2",
+            }),
+        ]
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SERVER)],
+            input="".join(json.dumps(msg) + "\n" for msg in messages).encode("utf-8"),
+            stdout=subprocess.PIPE, check=True, timeout=30,
         )
-        tools = send(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        probe = send(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "mathtype_probe", "arguments": {}}})
-        bridge = send(
-            proc,
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "mathtype_latex_to_docx_test",
-                    "arguments": {"output_path": str(GLOBAL_TEST_DOCX)},
-                },
-            },
-        )
-        inspect = send(
-            proc,
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "mathtype_inspect_docx_object_type",
-                    "arguments": {"path": str(GLOBAL_TEST_DOCX)},
-                },
-            },
-        )
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-    summary = {
-        "initialize_ok": "result" in init,
-        "tools": [tool["name"] for tool in tools["result"]["tools"]],
-        "probe": json.loads(probe["result"]["content"][0]["text"]),
-        "bridge": json.loads(bridge["result"]["content"][0]["text"]),
-        "inspect": json.loads(inspect["result"]["content"][0]["text"]),
-    }
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+        results = {msg["id"]: msg["result"] for msg in map(json.loads, proc.stdout.splitlines())}
+        names = [t["name"] for t in results[2]["tools"]]
+        probe = json.loads(results[3]["content"][0]["text"])
+        failure = json.loads(results[4]["content"][0]["text"])
+        if (len(set(names)) != 7 or "mathtype_insert_at_marker" not in names
+                or not probe["read_only"] or not results[4]["isError"]
+                or failure.get("failed_stage") != "validate" or output.exists()):
+            raise RuntimeError("Unexpected MCP response")
+        print(json.dumps({"server": results[1]["serverInfo"], "tools": names,
+                          "probe": "ok", "invalid_input": "rejected"}, indent=2))
 
 
 if __name__ == "__main__":

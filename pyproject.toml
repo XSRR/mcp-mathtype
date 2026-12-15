@@ -1,12 +1,20 @@
 [project]
 name = "mcp-mathtype"
-version = "0.1.0"
-description = "Standalone Codex MCP server for MathType probing and DOCX object inspection."
+version = "0.2.0"
+description = "Insert and verify editable MathType OLE equations in Word DOCX files via MCP on Windows."
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
-mcp-mathtype = "mcp_mathtype.server:main"
+mcp-mathtype = "mcp_mathtype.server_jsonl:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+mcp_mathtype = ["marker_word.ps1"]

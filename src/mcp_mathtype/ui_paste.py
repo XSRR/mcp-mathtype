@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .docx_inspect import inspect_docx
+from .paths import DIAGNOSTICS, find_mathtype
 
 try:
     import win32clipboard as _win32clipboard
@@ -19,10 +20,10 @@ except ImportError:
     _win32clipboard = None
 
 
-MATHTYPE_EXE = Path(r"D:\MathType\MathType.exe")
-UI_PASTE_OUTPUT = Path(r"D:\Users\桌面\电子系统集成\mathtype_ui_paste_test.docx")
+MATHTYPE_EXE = find_mathtype()
+UI_PASTE_OUTPUT = DIAGNOSTICS / "mathtype_ui_paste_test.docx"
 DEFAULT_FORMULA = r"\frac{\sum_{i=1}^{n}(X_i-\mu)^2}{\sigma^2}\sim\chi^2(n)"
-WORKER_DIAG_DIR = Path(r"D:\Users\桌面\电子系统集成\_mathtype_diag")
+WORKER_DIAG_DIR = DIAGNOSTICS / "_mathtype_diag"
 WORKER_TOTAL_TIMEOUT_SEC = 120.0
 
 _WORKER_PROGRESS_FILE: Path | None = None

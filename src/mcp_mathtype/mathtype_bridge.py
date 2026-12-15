@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from .docx_inspect import inspect_docx
+from .paths import DIAGNOSTICS
 from .probe import probe_mathtype
 
 
-DEFAULT_OUTPUT = Path(r"D:\Users\桌面\电子系统集成\mathtype_bridge_test.docx")
+DEFAULT_OUTPUT = DIAGNOSTICS / "mathtype_bridge_test.docx"
 DEFAULT_FORMULA = r"\frac{\sum_{i=1}^{n}(X_i-\mu)^2}{\sigma^2}\sim\chi^2(n)"
 
 

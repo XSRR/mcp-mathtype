@@ -11,3 +11,7 @@ backups/
 .env
 *.docx
 *.pdf
+*.jsonl
+*.working_*
+.mt-*/
+*.toml.bak*

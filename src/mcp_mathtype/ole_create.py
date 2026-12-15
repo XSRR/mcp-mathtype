@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from .docx_inspect import inspect_docx
+from .paths import DIAGNOSTICS
 
 
-REAL_OLE_OUTPUT = Path(r"D:\Users\桌面\电子系统集成\mathtype_ole_real_test.docx")
+REAL_OLE_OUTPUT = DIAGNOSTICS / "mathtype_ole_real_test.docx"
 DEFAULT_FORMULA = r"\frac{\sum_{i=1}^{n}(X_i-\mu)^2}{\sigma^2}\sim\chi^2(n)"
 
 
