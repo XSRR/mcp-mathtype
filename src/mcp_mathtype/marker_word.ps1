@@ -132,6 +132,9 @@ $word = $doc = $null
 $stage = 'word_start'
 try {
     $request = Receive-Reply
+    if ($request.focus_protocol -ne 1) {
+        throw 'MathType MCP was updated. Reconnect the server before inserting equations.'
+    }
     $path = $request.path
     $marker = $request.marker
     Enter-Stage 'word_start'
@@ -189,20 +192,32 @@ try {
     if ($doc.FullName -ine $path -or $doc.ReadOnly) { throw "Cannot reopen for editing: ReadOnly=$($doc.ReadOnly), Word: $($word.Caption)" }
     $shape = Test-Target
     $win = $doc.ActiveWindow
-    $win.Activate()
-    $win.ScrollIntoView($shape.Range,$true)
-    Start-Sleep -Milliseconds 400
-    [int]$x=0; [int]$y=0; [int]$w=0; [int]$h=0
-    $win.GetPoint([ref]$x,[ref]$y,[ref]$w,[ref]$h,$shape.Range)
-    $check = $win.RangeFromPoint([int]($x+$w/2),[int]($y+$h/2))
-    if (!$check -or ($check.Range.Start -ne $start -and
-        ($null -eq $check.Start -or $check.Start -lt $start -or $check.Start -ge $shape.Range.End))) {
-        throw "Point $x $y $w $h hit range=$($check.Range.Start) start=$($check.Start) expected $start"
-    }
-    Write-Event @{stage='double_click';window=$win.Hwnd;x=$x;y=$y;width=$w;height=$h}
+    $owner = 0
+    [void][WordWindow]::GetWindowThreadProcessId([IntPtr]([int]$win.Hwnd),[ref]$owner)
+    Write-Event @{stage='word_focus';window=$win.Hwnd;pid=$owner}
     $reply = Receive-Reply
-    if (!$reply.verified) { throw 'Editor verification failed' }
-    Enter-Stage 'word_close'
+    if (!$reply.ready) { throw 'Word focus not confirmed' }
+    $script:stage = 'double_click'
+    for ($attempt=1; $attempt -le 2; $attempt++) {
+        if ($doc.FullName -ine $path -or $word.ActiveWindow.Hwnd -ne $win.Hwnd -or
+            $word.ActiveDocument.FullName -ine $path -or !$doc.Saved) {
+            throw 'Active document changed before double-click'
+        }
+        $shape = Test-Target
+        $win.ScrollIntoView($shape.Range,$true)
+        Start-Sleep -Milliseconds 450
+        [int]$x=0; [int]$y=0; [int]$w=0; [int]$h=0
+        $win.GetPoint([ref]$x,[ref]$y,[ref]$w,[ref]$h,$shape.Range)
+        $check = $win.RangeFromPoint([int]($x+$w/2),[int]($y+$h/2))
+        if (!$check -or ($check.Range.Start -ne $start -and
+            ($null -eq $check.Start -or $check.Start -lt $start -or $check.Start -ge $shape.Range.End))) {
+            throw "Point $x $y $w $h did not hit the new equation"
+        }
+        Write-Event @{stage='double_click';window=$win.Hwnd;x=$x;y=$y;width=$w;height=$h;attempt=$attempt}
+        $reply = Receive-Reply
+        if ($reply.verified) { break }
+        if (!$reply.retry -or $attempt -ge 2) { throw 'Editor verification failed' }
+    }
     $doc.Close(0)
     $doc=$null
     if (!$word.Documents.Count) { $word.Quit(0) }

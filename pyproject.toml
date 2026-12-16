@@ -1,6 +1,6 @@
 [project]
 name = "mcp-mathtype"
-version = "0.2.0"
+version = "0.2.1"
 description = "Insert and verify editable MathType OLE equations in Word DOCX files via MCP on Windows."
 readme = "README.md"
 requires-python = ">=3.10"

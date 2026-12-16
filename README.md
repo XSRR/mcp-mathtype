@@ -4,12 +4,20 @@
 
 [安装 MCP 与 Skill](#setup) · [两条公式的完整示例](#example) · [验收与排错](#verify) · [复制给 AI 的提示词](#prompts)
 
+## 0.2.1 修复了什么
+
+- **简单代数式进入数学模式。** 直接传 `T=aU+b`，主工具会把 `$T=aU+b$` 送入 MathType。已有成对定界符时不会再套一层。带反斜杠的 LaTeX 命令和多行数组保留原写法。
+- **检测文本误转换。** 在粘贴前和双击回读后检查 MathML。整条式子只有 `mtext` 时停止。对简单代数式还检查变量、运算符和各行内容，避免把整条等式当作一个文字节点。
+- **处理窗口失焦。** 工具会核对目标窗口，尝试激活它。必要时短暂将目标置前，确认命中标题栏后单击并撤销临时置顶。重开副本后，先关闭本次的临时编辑器，再重新定位公式。首次双击等待 12 秒仍无编辑器时，仅在 Word 保持前台、文档和目标对象未变且没有新编辑器的情况下重试一次双击。整个过程只粘贴一次。
+
+**升级提示**　更新时请同步 Python 源码、`marker_word.ps1` 和全局 Skill，再重新连接 MathType MCP 或新建会话。已运行的服务可能仍使用旧代码。若返回 `Reconnect the server`，先重连，再核对输出路径。无需重复注册同一路径。
+
 ## Skill 和 MCP 怎么配合
 
 | 组件 | 负责什么 |
 | --- | --- |
 | [Codex Skill](skills/wps-mathtype-workflow/SKILL.md) | 指导 Codex 判断哪些内容需要公式、生成 LaTeX、安排占位符、逐式调用工具并验收整稿。 |
-| [MathType MCP 0.2.0](src/mcp_mathtype/server_jsonl.py) | 执行 `mathtype_insert_at_marker`，在桌面 MathType 中转换公式，粘贴到 Word 副本，保存重开后双击回读。 |
+| [MathType MCP 0.2.1](src/mcp_mathtype/server_jsonl.py) | 执行 `mathtype_insert_at_marker`，在桌面 MathType 中转换公式，粘贴到 Word 副本，保存重开后双击回读。 |
 | [只读检查脚本](skills/wps-mathtype-workflow/scripts/check_docx.py) | 插入前查重，插入后对照最初的工作稿核对正文、公式位置与原生 OLE 数据。 |
 
 **无需安装 WPS MCP。** Skill 沿用名称 `wps-mathtype-workflow`，Codex 可以直接生成 DOCX，也可以使用你指定的编辑器。只有明确要求使用 WPS MCP 时才调用它。
@@ -109,9 +117,9 @@ mathtype_inspect_docx_object_type，并能定位 Skill 自带的 check_docx.py�
 
 假设 `D:\Papers` 已存在，`draft.docx` 已保存并关闭，正文包含三个段落。
 
-> 由勾股定理 [[EQ_001]] 可得斜边长度。
+> 设温度与电压满足 [[EQ_001]]，其中 a 为斜率，b 为截距。
 >
-> 联立方程如下。
+> 代入两个标定点，得到以下方程组。
 >
 > [[EQ_002]]
 
@@ -129,7 +137,7 @@ python -B $check 'D:\Papers\draft.docx' '[[EQ_001]]' '[[EQ_002]]'
   "input_docx": "D:\\Papers\\draft.docx",
   "output_docx": "D:\\Papers\\step-1.docx",
   "marker": "[[EQ_001]]",
-  "latex": "a^2+b^2=c^2"
+  "latex": "T=aU+b"
 }
 ```
 
@@ -140,7 +148,7 @@ python -B $check 'D:\Papers\draft.docx' '[[EQ_001]]' '[[EQ_002]]'
   "input_docx": "D:\\Papers\\step-1.docx",
   "output_docx": "D:\\Papers\\final.docx",
   "marker": "[[EQ_002]]",
-  "latex": "\\begin{array}{l}x+y=3\\\\x-y=1\\end{array}"
+  "latex": "\\begin{array}{l}a+b=10\\\\4a+b=70\\end{array}"
 }
 ```
 
@@ -150,7 +158,7 @@ python -B $check 'D:\Papers\draft.docx' '[[EQ_001]]' '[[EQ_002]]'
 python -B $check 'D:\Papers\draft.docx' '[[EQ_001]]' '[[EQ_002]]' --final 'D:\Papers\final.docx'
 ```
 
-本例应返回 `verified_positions: 2`。检查脚本只读 DOCX 的内部结构，不启动 Word。它不能代替桌面双击或视觉排版检查。上面两条公式曾在 MathType 6.9a 上通过重开和双击回读验证，其他版本的窗口类和剪贴板格式可能不同。
+本例应返回 `verified_positions: 2`。检查脚本只读 DOCX 的内部结构，不启动 Word。它不能代替桌面双击或视觉排版检查。本例在 Windows 桌面 Word 与 MathType 6.9a 上通过重开和双击回读。测试包括用临时窗口抢走前台，再由 MCP 恢复 MathType 焦点。其他版本的窗口类和剪贴板格式可能不同。
 
 <a id="verify"></a>
 ## 验收与排错
@@ -173,6 +181,16 @@ python -B $check 'D:\Papers\draft.docx' '[[EQ_001]]' '[[EQ_002]]' --final 'D:\Pa
 
 成功时可检查 `output_docx`、`prog_id`、`reopened`、`double_click`、`context_verified` 和 `embedding`。失败时查看 `failed_stage` 和 `error`。Word 会为 OLE 保存显示预览，检查工具可能同时报告图像和 OLE。主工具不使用图片、OMML 或纯文本作为替代结果。
 
+### 怎样读懂返回值
+
+| 字段 | 本例中的预期结果 |
+| --- | --- |
+| `version` | `0.2.1`。没有此项时先确认正在运行的服务版本。 |
+| `math_mode_added` | 裸式 `T=aU+b` 为 `true`，多行数组为 `false`。此项只表示是否补了定界符。 |
+| `mathml_verified` | 成功时为 `true`。检查 `mathml` 中的 `mi`、`mo` 和 `mn`，方程组应有两行 `mtr`。 |
+| `focus` | 按顺序记录输入、Word 定位、编辑器回读时的前台状态。`already` 表示已在前台，`foreground` 表示激活成功，`caption` 表示进入标题栏恢复流程。 |
+| `click_attempts` | 双击尝试次数，最多两次。它与插入对象的数量无关。 |
+
 **验证边界。** 工具对简单代数、部分数学结构和单列数组做额外检查。回读一致说明公式在保存前后保持一致，无法证明 MathType 正确解释了任意复杂 LaTeX。重要公式仍应对照原式复核。
 
 ### 按失败阶段排查
@@ -183,6 +201,8 @@ python -B $check 'D:\Papers\draft.docx' '[[EQ_001]]' '[[EQ_002]]' --final 'D:\Pa
 | `marker_count`、`word_find` | 确认标记只出现一次，位于普通正文且不跨段。 |
 | `word_start`、`word_open` | 手动确认 Word 能正常编辑文档，处理许可弹窗，检查保护状态和修订模式。 |
 | `clipboard_lock`、`mathtype_copy` | 等待其他公式操作结束。确认 MathType 能导入 LaTeX 并复制原生对象。 |
+| `mathtype_input`、`word_focus` | 确认桌面已解锁、目标窗口没有被模态对话框阻塞。不要用额外的脚本发送按键或盲点窗口。 |
+| `mathml_validate` | 核对单条源式、运算符和分行。整式是文本时不要交付，留意 MathType 的 LaTeX 导入支持。 |
 | `word_verify`、`word_reopen`、`double_click`、`mathtype_readback` | 检查 Office 弹窗、桌面遮挡、显示缩放和 OLE 关联。不要把残留的 `.mt-*` 暂存文件当作成稿。 |
 
 ### 全部工具
@@ -209,7 +229,7 @@ python -m unittest discover -s tests -v
 python .\scripts\smoke_mcp.py
 ```
 
-自动测试覆盖标记缺失、重复、跨文本片段、已有对象误判、输出冲突、原稿保护和剪贴板互斥等情况。实际桌面验收请使用上面的两步示例，再准备一份含两个相同标记的文档，确认工具报告 `marker_count` 且不产生输出文件。
+自动测试覆盖失焦恢复、遮挡拒点、错误窗口、定界符、纯文本误转换、标记缺失、重复、跨文本片段、已有对象误判、输出冲突、原稿保护和剪贴板互斥等情况。实际桌面验收请使用上面的两步示例，再准备一份含两个相同标记的文档，确认工具报告 `marker_count` 且不产生输出文件。
 
 <a id="prompts"></a>
 ## 复制给 AI 的提示词
@@ -220,14 +240,15 @@ python .\scripts\smoke_mcp.py
 
 ```text
 $wps-mathtype-workflow
-请在当前工作目录新建一个测试 DOCX，在第一段“由勾股定理可得斜边长度”
-中把 a^2+b^2=c^2 放在“勾股定理”之后。下一段写“联立方程如下”，
-再单独居中放置一个两行公式：
-\begin{array}{l}x+y=3\\x-y=1\end{array}
+请在当前工作目录新建一份温度传感器两点标定测试 DOCX。
+第一段写出温度随电压变化的关系，行内式直接传 T=aU+b，不手动加美元符号。
+第二段写明 1 V 对应 10 ℃，4 V 对应 70 ℃，再单独居中排出两行方程组
+\begin{array}{l}a+b=10\\4a+b=70\end{array}
 
 直接生成正文，不调用 WPS MCP。保留工作稿，按顺序用 MathType MCP
 插入两个可编辑对象。关闭并重开副本，核对两个位置的双击回读。
-最后检查正文是否完整、有无残留标记，报告成稿路径和每条公式的验收结果。
+检查行内式有独立的变量和运算符，方程组有两行。整式只有 mtext 时停止交付。
+核对正文和残留标记，报告成稿路径、version、focus、click_attempts 和验收结果。
 如果只完成部分步骤，请明确说明，不要把中间文件当作成稿。
 ```
 
@@ -280,7 +301,7 @@ $wps-mathtype-workflow
 保存并关闭文件。依次调用 mathtype_insert_at_marker，传入 input_docx、
 output_docx、marker 和 latex。每轮使用新的输出路径，成功后再处理下一条。
 
-逐次确认 success、reopened、double_click、context_verified 均为 true，
+逐次确认 success、reopened、double_click、context_verified、mathml_verified 均为 true，
 prog_id 为 Equation.DSMT4，inline_after 等于 inline_before 加一。
 将返回的 mathml 与源式核对。最后检查所有计划位置、周围文字和公式编号。
 不要用图片、OMML 或纯文本替代。若失败，保留原稿和最后通过的副本，

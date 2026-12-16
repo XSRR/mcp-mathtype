@@ -17,6 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 
+from . import desktop_focus, __version__
 from . import ui_paste as ui
 
 U, K = ui.user32, ui.kernel32
@@ -35,7 +36,7 @@ TOOL = {
     'name': 'mathtype_insert_at_marker',
     'description': ('Replace exactly one literal main-story marker in a closed DOCX. '
                     'Uses interactive desktop MathType and Microsoft Word, clipboard and mouse. '
-                    'Requires a new output path. Verifies Equation.DSMT4 after reopening.'),
+                    'Requires a new output path. Auto-wraps bare algebra in math mode. Verifies Equation.DSMT4 and MathML after reopening.'),
     'inputSchema': {'type':'object', 'additionalProperties':False,
                     'properties':{k:{'type':'string','minLength':1}
                                   for k in ('input_docx','output_docx','marker','latex')},
@@ -200,11 +201,18 @@ def new_editor(before):
         return hwnd
 
 
+def focus_editor(hwnd, state):
+    pid, exe = window_process(hwnd)
+    if exe.resolve() != ui.MATHTYPE_EXE.resolve():
+        raise RuntimeError('Unexpected MathType process')
+    method = desktop_focus.activate(hwnd, lambda: hwnd in editors() and
+                                    window_process(hwnd) == (pid, exe))
+    state['focus'].append('mathtype:' + method)
+
+
 def key(hwnd, code):
-    if U.GetForegroundWindow()!=hwnd:
-        ui._activate_window(hwnd)
-        time.sleep(.18)
-    if U.GetForegroundWindow()!=hwnd or hwnd not in editors():
+    if (hwnd not in editors() or not desktop_focus.idle_buttons()
+            or U.GetForegroundWindow() != hwnd):
         raise RuntimeError('MathType focus lost; no keys sent')
     ui._hotkey(ui.VK_CONTROL, code)
 
@@ -261,8 +269,32 @@ def read_mathml(hwnd):
     return ET.tostring(root[0],encoding='unicode'), sequence
 
 
+def math_input(latex):
+    """Return unwrapped source for validation and the exact clipboard expression."""
+    raw = latex.strip()
+    for left, right in (('$$','$$'), ('$', '$'), (r'\(', r'\)'), (r'\[', r'\]')):
+        if raw.startswith(left) or raw.endswith(right):
+            if not (raw.startswith(left) and raw.endswith(right)):
+                raise ValueError('Unbalanced math delimiters')
+            inner = raw[len(left):-len(right)].strip()
+            if not inner or re.search(r'(?<!\\)\$', inner):
+                raise ValueError('Expected one nonempty math expression')
+            return inner, raw
+    if re.search(r'(?<!\\)\$', raw):
+        raise ValueError('Unexpected dollar delimiter')
+    # Bare algebra is otherwise frequently pasted as a single MathType text run.
+    if '\\' not in raw:
+        return raw, '$' + raw + '$'
+    return raw, raw
+
+
 def check_conversion(latex, xml):
     tree = ET.fromstring(xml)
+    if not any(e.tag in ('mi', 'mn', 'mo') and (e.text or '').strip()
+               for e in tree.iter()):
+        raise ValueError('MathType produced text only, no mathematical tokens')
+    if tree.find('.//merror') is not None or tree.tag == 'merror':
+        raise ValueError('Invalid MathML')
     text = ''.join(tree.itertext()).replace('−','-')
     if '\\' in text or '\ufffd' in text or '\u25a1' in text:
         raise ValueError('MathType returned unconverted text or placeholders')
@@ -278,38 +310,62 @@ def check_conversion(latex, xml):
     plain = re.sub(r'\\begin\{array\}\{[lcr]+\}|\\end\{array\}', '', latex)
     rows = re.sub(r'[\s{}^_$&]', '', plain).split(r'\\')
     if all(re.fullmatch(r'[A-Za-z0-9=+().,/-]+',s) for s in rows):
+        for node in tree.iter():
+            if node.tag in ('mtext', 'ms') and (node.text or '').strip():
+                raise ValueError('Text inside simple algebra')
+            if node.tag in ('mi', 'mn') and re.search(r'[=+\-−]', node.text or ''):
+                raise ValueError('Operator embedded in a literal')
+        operators = ''.join(e.text or '' for e in tree.iter('mo')).replace('−','-')
+        if re.findall(r'[=+\-]', operators) != re.findall(r'[=+\-]', plain):
+            raise ValueError('Simple algebra operators not parsed as math')
+        if re.search(r'[a-zA-Z]', plain) and not any(True for _ in tree.iter('mi')):
+            raise ValueError('Simple algebra has no identifiers')
         actual = [''.join(e.itertext()).replace('−','-') for e in tree.iter('mtr')] or [text]
         if rows != actual:
             raise ValueError('MathType tokens or line boundaries differ from source')
 
 
+def focus_word(event, state):
+    hwnd = event['window']
+    def owned():
+        if ui._window_class(hwnd) != 'OpusApp':
+            return False
+        pid, app = window_process(hwnd)
+        return pid == event['pid'] and app.name.lower() == 'winword.exe'
+    state['focus'].append('word:' + desktop_focus.activate(hwnd, owned))
+
+
 def double_click(event):
     hwnd = event['window']
-    if event['width']<2 or event['height']<2 or ui._window_class(hwnd)!='OpusApp':
+    if event['width'] < 2 or event['height'] < 2 or ui._window_class(hwnd) != 'OpusApp':
         raise RuntimeError('No visible Word target')
-    if U.GetForegroundWindow() != hwnd:
-        U.SetForegroundWindow(hwnd)
-        time.sleep(.3)
-    point = w.POINT(event['x']+event['width']//2,event['y']+event['height']//2)
-    saved = w.POINT()
-    U.GetCursorPos(c.byref(saved))
+    point = w.POINT(event['x']+event['width']//2, event['y']+event['height']//2)
+    saved, now = w.POINT(), w.POINT()
+    if not U.GetCursorPos(c.byref(saved)):
+        raise RuntimeError('Cannot locate pointer')
     try:
-        if U.GetAncestor(U.WindowFromPoint(point),2)!=hwnd or U.GetForegroundWindow()!=hwnd:
+        if not desktop_focus.under_pointer(point, hwnd) or U.GetForegroundWindow() != hwnd:
             raise RuntimeError('Word target obscured')
-        U.SetCursorPos(point.x,point.y)
+        if not U.SetCursorPos(point.x, point.y):
+            raise RuntimeError('Cannot position pointer')
+        time.sleep(.10)
         for _ in range(2):
-            now = w.POINT()
-            U.GetCursorPos(c.byref(now))
-            if (now.x,now.y)!=(point.x,point.y) or U.GetForegroundWindow()!=hwnd:
+            if (not U.GetCursorPos(c.byref(now)) or (now.x, now.y) != (point.x, point.y)
+                    or not desktop_focus.under_pointer(point, hwnd)
+                    or not desktop_focus.idle_buttons() or U.GetForegroundWindow() != hwnd):
                 raise RuntimeError('Pointer moved or Word lost focus')
-            U.mouse_event(2,0,0,0,0)
-            U.mouse_event(4,0,0,0,0)
-            time.sleep(.06)
+            U.mouse_event(2, 0, 0, 0, 0)
+            U.mouse_event(4, 0, 0, 0, 0)
+            time.sleep(.07)
+        time.sleep(.12)
     finally:
-        U.SetCursorPos(saved.x,saved.y)
+        if U.GetCursorPos(c.byref(now)) and (now.x, now.y) == (point.x, point.y):
+            U.SetCursorPos(saved.x, saved.y)
 
 
 def interact(path, marker, latex, state):
+    source, clipboard_latex = math_input(latex)
+    state.update(math_mode_added=clipboard_latex != latex.strip(), focus=[], click_attempts=0)
     check_word_prompt()
     events = queue.Queue()
     bridge = Path(__file__).with_name('marker_word.ps1')
@@ -327,7 +383,7 @@ def interact(path, marker, latex, state):
     scratch = edit = previous = sequence = None
     deadline = time.monotonic()+230
     try:
-        send(path=str(path),marker=marker)
+        send(path=str(path), marker=marker, focus_protocol=1)
         while True:
             stage = state['failed_stage']
             seconds = min(deadline-time.monotonic(), 50 if stage=='word_start' else 35)
@@ -355,31 +411,50 @@ def interact(path, marker, latex, state):
                 scratch = wait_for(lambda:new_editor(before),15,'No new MathType window')
                 time.sleep(.5)
                 state['failed_stage'] = 'mathtype_input'
+                focus_editor(scratch, state)
                 previous = ui.get_clipboard_text()
-                ui.set_clipboard_text(latex)
+                ui.set_clipboard_text(clipboard_latex)
                 sequence = U.GetClipboardSequenceNumber()
                 key(scratch,ui.VK_V)
                 time.sleep(2.5)
                 state['failed_stage'] = 'mathtype_copy'
                 xml, sequence = read_mathml(scratch)
-                check_conversion(latex,xml)
+                state['failed_stage'] = 'mathml_validate'
+                check_conversion(source, xml)
                 state['failed_stage'] = 'word_paste'
                 send(sequence=sequence)
-            elif stage == 'double_click':
-                close_editor(scratch,True)
+            elif stage == 'word_focus':
+                close_editor(scratch, True)
                 scratch = None
                 before = editors()
-                U.SetThreadDpiAwarenessContext.restype = c.c_void_p
+                focus_word(event, state)
+                # Word resolves a fresh point only after the scratch editor has closed.
+                send(ready=True)
+            elif stage == 'double_click':
+                if editors() != before or event['attempt'] != state['click_attempts'] + 1:
+                    raise RuntimeError('Unexpected editor or double-click sequence')
+                state['click_attempts'] += 1
                 old_dpi = U.SetThreadDpiAwarenessContext(c.c_void_p(-4))
                 try:
                     double_click(event)
                 finally:
                     if old_dpi:
                         U.SetThreadDpiAwarenessContext(c.c_void_p(old_dpi))
-                edit = wait_for(lambda:new_editor(before),10,f"Double-click did not open MathType: {event} dpi={U.GetDpiForWindow(event['window'])}, Word foreground={U.GetForegroundWindow()==event['window']}")
+                try:
+                    edit = wait_for(lambda:new_editor(before), 12,
+                                    'Double-click did not open MathType')
+                except TimeoutError:
+                    hwnd = event['window']
+                    if (state['click_attempts'] != 1 or U.GetForegroundWindow() != hwnd
+                            or not U.IsWindowEnabled(hwnd) or editors() != before):
+                        raise
+                    send(retry=True)
+                    continue
                 state['failed_stage'] = 'mathtype_readback'
                 time.sleep(.65)
+                focus_editor(edit, state)
                 actual, sequence = read_mathml(edit)
+                check_conversion(source, actual)
                 if actual != xml:
                     raise ValueError('MathML differs after reopening and double-clicking')
                 close_editor(edit)
@@ -390,7 +465,7 @@ def interact(path, marker, latex, state):
                     raise RuntimeError('Word bridge exited with failure')
                 return dict(start=event['start'],inline_before=event['before'],inline_after=event['after'],
                             host=event['host'],prog_id='Equation.DSMT4',reopened=True,
-                            double_click=True,mathml=actual,context_verified=True)
+                            double_click=True,mathml_verified=True,mathml=actual,context_verified=True)
     finally:
         with contextlib.suppress(OSError):
             proc.stdin.close()
@@ -411,10 +486,11 @@ def interact(path, marker, latex, state):
 
 
 def insert(input_docx, output_docx, marker, latex):
-    state = dict(success=False,failed_stage='validate',entry=str(Path(__file__).with_name('server_jsonl.py')))
+    state = dict(success=False,version=__version__,failed_stage='validate',entry=str(Path(__file__).with_name('server_jsonl.py')))
     try:
         if not isinstance(latex,str) or not latex.strip() or '\0' in latex:
             raise ValueError('Non-empty LaTeX required')
+        math_input(latex)
         src, out = paths(input_docx,output_docx)
         state['failed_stage'] = 'source_lock'
         with read_lock(src):
